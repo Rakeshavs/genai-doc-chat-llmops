@@ -15,10 +15,6 @@ from pydantic import BaseModel
 from multi_doc_chat.src.document_ingestion.data_ingestion import ChatIngestor
 from multi_doc_chat.src.document_chat.retrieval import ConversationalRAG
 from multi_doc_chat.utils.config_loader import load_config
-from multi_doc_chat.utils.vercel_persistence import (
-    VercelPersistence,
-    VercelPersistenceError,
-)
 from langchain_core.messages import HumanMessage, AIMessage
 from multi_doc_chat.exception.custom_exception import DocumentPortalException
 
@@ -53,8 +49,6 @@ SESSION_META: Dict[str, Dict[str, Any]] = {}
 RAG_CACHE: Dict[str, ConversationalRAG] = {}
 TELEMETRY_LOG: List[Dict[str, Any]] = []
 APP_START_TIME = time.time()
-SESSION_INDEX_BLOBS: Dict[str, str] = {}
-_VERCEL_PERSISTENCE: Optional[VercelPersistence] = None
 VERCEL_UPLOAD_LIMIT_BYTES = 4_000_000
 
 
@@ -76,15 +70,14 @@ def _is_vercel_runtime() -> bool:
     return os.getenv("VERCEL") == "1"
 
 
-def _get_vercel_persistence() -> VercelPersistence:
-    global _VERCEL_PERSISTENCE
-    if _VERCEL_PERSISTENCE is None:
-        _VERCEL_PERSISTENCE = VercelPersistence.from_environment()
-    return _VERCEL_PERSISTENCE
-
-
 def _vercel_index_dir(session_id: str) -> Path:
     return Path("/tmp/multi-doc-chat/faiss_index") / session_id
+
+
+def _session_index_dir(session_id: str) -> Path:
+    if _is_vercel_runtime():
+        return _vercel_index_dir(session_id)
+    return Path("faiss_index") / session_id
 
 
 def _total_upload_size(files: List[UploadFile]) -> int:
@@ -101,53 +94,8 @@ def _total_upload_size(files: List[UploadFile]) -> int:
     return total_size
 
 
-def _persist_session(session_id: str) -> None:
-    if not _is_vercel_runtime():
-        return
-    _get_vercel_persistence().save_session(
-        session_id,
-        {
-            "history": SESSIONS.get(session_id, []),
-            "meta": SESSION_META.get(session_id, {}),
-            "index_blob_url": SESSION_INDEX_BLOBS.get(session_id),
-        },
-    )
-
-
-def _restore_session(session_id: str) -> bool:
-    if session_id in SESSIONS:
-        return True
-    if not _is_vercel_runtime():
-        return False
-    if not session_id or not session_id.replace("_", "").isalnum() or len(session_id) > 80:
-        return False
-
-    saved = _get_vercel_persistence().load_session(session_id)
-    if saved is None:
-        return False
-    history = saved.get("history")
-    metadata = saved.get("meta")
-    if not isinstance(history, list) or not isinstance(metadata, dict):
-        raise VercelPersistenceError("Stored session data has an invalid format")
-
-    SESSIONS[session_id] = history
-    SESSION_META[session_id] = metadata
-    blob_url = saved.get("index_blob_url")
-    if blob_url is not None:
-        if not isinstance(blob_url, str):
-            raise VercelPersistenceError("Stored FAISS index URL has an invalid format")
-        SESSION_INDEX_BLOBS[session_id] = blob_url
-    return True
-
-
-def _ensure_vercel_index(session_id: str) -> Path:
-    index_dir = _vercel_index_dir(session_id)
-    if not (index_dir / "index.faiss").is_file() or not (index_dir / "index.pkl").is_file():
-        blob_url = SESSION_INDEX_BLOBS.get(session_id)
-        if not blob_url:
-            raise VercelPersistenceError("No persisted FAISS index exists for this session")
-        _get_vercel_persistence().restore_index(blob_url, index_dir)
-    return index_dir
+def _session_is_active(session_id: str) -> bool:
+    return bool(session_id and session_id in SESSIONS)
 
 
 # ----------------------------
@@ -187,11 +135,7 @@ def _get_or_build_rag(
         return RAG_CACHE[cache_key]
 
     rag = ConversationalRAG(session_id=session_id, llm_provider=provider_key)
-    index_path = (
-        str(_ensure_vercel_index(session_id))
-        if _is_vercel_runtime()
-        else f"faiss_index/{session_id}"
-    )
+    index_path = str(_session_index_dir(session_id))
     rag.load_retriever_from_faiss(
         index_path=index_path,
         k=k,
@@ -301,7 +245,6 @@ async def upload(files: List[UploadFile] = File(...)) -> UploadResponse:
                     status_code=413,
                     detail="Vercel uploads are limited to 4 MB total. Select smaller files.",
                 )
-            persistence = _get_vercel_persistence()
             runtime_root = Path("/tmp/multi-doc-chat")
             ingestor = ChatIngestor(
                 use_session_dirs=True,
@@ -309,7 +252,6 @@ async def upload(files: List[UploadFile] = File(...)) -> UploadResponse:
                 faiss_base=str(runtime_root / "faiss_index"),
             )
         else:
-            persistence = None
             ingestor = ChatIngestor(use_session_dirs=True)
 
         # Wrap FastAPI files to preserve filename/ext and provide a read buffer
@@ -331,7 +273,6 @@ async def upload(files: List[UploadFile] = File(...)) -> UploadResponse:
                 "indexed": False,
                 "dev_mode": True,
             }
-            _persist_session(session_id)
             return UploadResponse(session_id=session_id, indexed=False, message="DEV_MODE: index skipped")
 
         # Save, load, split, embed, and write FAISS index with MMR
@@ -342,11 +283,6 @@ async def upload(files: List[UploadFile] = File(...)) -> UploadResponse:
             lambda_mult=0.5
         )
         index_ms = round((time.perf_counter() - t0) * 1000, 1)
-        if persistence is not None:
-            SESSION_INDEX_BLOBS[session_id] = persistence.save_index(
-                session_id,
-                Path(ingestor.faiss_dir),
-            )
 
         # Initialize empty history for this session
         SESSIONS[session_id] = []
@@ -356,15 +292,12 @@ async def upload(files: List[UploadFile] = File(...)) -> UploadResponse:
             "indexed": True,
             "dev_mode": False,
         }
-        _persist_session(session_id)
 
         return UploadResponse(session_id=session_id, indexed=True, message=f"Indexing complete with MMR in {index_ms} ms")
     except HTTPException:
         raise
     except DocumentPortalException as e:
         raise HTTPException(status_code=500, detail=str(e))
-    except VercelPersistenceError as e:
-        raise HTTPException(status_code=503, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Upload failed: {e}")
 
@@ -373,11 +306,7 @@ async def upload(files: List[UploadFile] = File(...)) -> UploadResponse:
 async def chat(req: ChatRequest) -> ChatResponse:
     session_id = req.session_id
     message = req.message.strip()
-    try:
-        session_exists = _restore_session(session_id)
-    except VercelPersistenceError as e:
-        raise HTTPException(status_code=503, detail=str(e))
-    if not session_id or not session_exists:
+    if not _session_is_active(session_id):
         raise HTTPException(status_code=400, detail="Invalid or expired session_id. Re-upload documents.")
     if not message:
         raise HTTPException(status_code=400, detail="Message cannot be empty")
@@ -417,7 +346,6 @@ async def chat(req: ChatRequest) -> ChatResponse:
             simple.append({"role": "user", "content": message})
             simple.append({"role": "assistant", "content": answer})
             SESSIONS[session_id] = simple
-            _persist_session(session_id)
             return ChatResponse(answer=answer, telemetry=telemetry)
 
         rag = _get_or_build_rag(
@@ -449,13 +377,10 @@ async def chat(req: ChatRequest) -> ChatResponse:
         simple.append({"role": "user", "content": message})
         simple.append({"role": "assistant", "content": answer})
         SESSIONS[session_id] = simple
-        _persist_session(session_id)
 
         return ChatResponse(answer=answer, telemetry=telemetry)
     except DocumentPortalException as e:
         raise HTTPException(status_code=500, detail=str(e))
-    except VercelPersistenceError as e:
-        raise HTTPException(status_code=503, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Chat failed: {e}")
 
@@ -464,11 +389,7 @@ async def chat(req: ChatRequest) -> ChatResponse:
 async def chat_stream(req: ChatRequest):
     session_id = req.session_id
     message = req.message.strip()
-    try:
-        session_exists = _restore_session(session_id)
-    except VercelPersistenceError as e:
-        raise HTTPException(status_code=503, detail=str(e))
-    if not session_id or not session_exists:
+    if not _session_is_active(session_id):
         raise HTTPException(status_code=400, detail="Invalid or expired session_id. Re-upload documents.")
     if not message:
         raise HTTPException(status_code=400, detail="Message cannot be empty")
@@ -529,7 +450,6 @@ async def chat_stream(req: ChatRequest):
             simple.append({"role": "user", "content": message})
             simple.append({"role": "assistant", "content": answer})
             SESSIONS[session_id] = simple
-            _persist_session(session_id)
             yield sse_format("done", {"answer": answer, "telemetry": telemetry})
             return
 
@@ -560,10 +480,7 @@ async def chat_stream(req: ChatRequest):
                     simple.append({"role": "user", "content": message})
                     simple.append({"role": "assistant", "content": data["answer"]})
                     SESSIONS[session_id] = simple
-                    _persist_session(session_id)
                 yield sse_format(ev, data)
-        except VercelPersistenceError as e:
-            yield sse_format("error", {"detail": str(e)})
         except Exception as e:
             yield sse_format("error", {"detail": str(e)})
 

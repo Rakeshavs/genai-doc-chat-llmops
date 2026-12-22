@@ -49,36 +49,13 @@ def test_chat_failure_returns_500(client, clear_sessions, monkeypatch):
     assert "fail load" in resp.json()["detail"].lower()
 
 
-def test_vercel_session_restores_and_persists_state(monkeypatch):
+def test_vercel_sessions_are_only_available_in_current_process(monkeypatch):
     import main
 
-    class FakePersistence:
-        saved_session = None
-
-        def load_session(self, session_id):
-            assert session_id == "session_20261222_120000_12345678"
-            return {"history": [], "meta": {"files": ["note.txt"]}, "index_blob_url": None}
-
-        def save_session(self, session_id, session):
-            self.saved_session = session
-
-    persistence = FakePersistence()
     monkeypatch.setenv("VERCEL", "1")
-    monkeypatch.setenv("DEV_MODE", "1")
-    monkeypatch.setattr(main, "_VERCEL_PERSISTENCE", persistence)
     monkeypatch.setattr(main, "SESSIONS", {})
-    monkeypatch.setattr(main, "SESSION_META", {})
-    monkeypatch.setattr(main, "SESSION_INDEX_BLOBS", {})
 
     session_id = "session_20261222_120000_12345678"
-    assert main._restore_session(session_id) is True
-    main.SESSIONS[session_id].extend(
-        [
-            {"role": "user", "content": "Summarize this document"},
-            {"role": "assistant", "content": "Summary"},
-        ]
-    )
-    main._persist_session(session_id)
-
-    assert len(persistence.saved_session["history"]) == 2
-    assert persistence.saved_session["meta"]["files"] == ["note.txt"]
+    assert main._session_is_active(session_id) is False
+    main.SESSIONS[session_id] = []
+    assert main._session_is_active(session_id) is True

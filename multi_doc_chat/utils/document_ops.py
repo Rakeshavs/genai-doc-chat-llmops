@@ -1,6 +1,4 @@
 from __future__ import annotations
-import base64
-import io
 import os
 from pathlib import Path
 from typing import Iterable, List
@@ -9,7 +7,6 @@ from langchain_community.document_loaders import PyPDFLoader, Docx2txtLoader, Te
 from PIL import Image
 import pypdfium2 as pdfium
 import pytesseract
-import requests
 from multi_doc_chat.logger import GLOBAL_LOGGER as log
 from multi_doc_chat.exception.custom_exception import DocumentPortalException
 from fastapi import UploadFile
@@ -22,61 +19,20 @@ def _ocr_language() -> str:
     return os.getenv("OCR_LANGUAGE", "eng")
 
 
-def _google_vision_text(image: Image.Image) -> str:
-    api_key = os.getenv("GOOGLE_CLOUD_VISION_API_KEY")
-    if not api_key:
-        raise DocumentPortalException(
-            "GOOGLE_CLOUD_VISION_API_KEY is required when OCR_PROVIDER=google_vision"
-        )
-
-    image_buffer = io.BytesIO()
-    image.convert("RGB").save(image_buffer, format="JPEG", quality=90)
-    encoded_image = base64.b64encode(image_buffer.getvalue()).decode("ascii")
-    try:
-        response = requests.post(
-            "https://vision.googleapis.com/v1/images:annotate",
-            headers={"X-Goog-Api-Key": api_key},
-            json={
-                "requests": [
-                    {
-                        "image": {"content": encoded_image},
-                        "features": [{"type": "DOCUMENT_TEXT_DETECTION"}],
-                    }
-                ]
-            },
-            timeout=30,
-        )
-        response.raise_for_status()
-        payload = response.json()
-    except requests.RequestException as exc:
-        raise DocumentPortalException("Google Cloud Vision OCR request failed", exc) from exc
-
-    responses = payload.get("responses")
-    if not isinstance(responses, list) or not responses or not isinstance(responses[0], dict):
-        raise DocumentPortalException("Google Cloud Vision returned an invalid OCR response")
-    result = responses[0]
-    if result.get("error"):
-        raise DocumentPortalException(
-            f"Google Cloud Vision OCR failed: {result['error'].get('message', 'unknown error')}"
-        )
-    return result.get("fullTextAnnotation", {}).get("text", "").strip()
-
-
 def _ocr_image(image: Image.Image, source: str, page: int | None = None) -> List[Document]:
-    default_provider = "google_vision" if os.getenv("VERCEL") == "1" else "tesseract"
-    provider = os.getenv("OCR_PROVIDER", default_provider).strip().lower()
-    if provider == "google_vision":
-        text = _google_vision_text(image)
-    elif provider == "tesseract":
-        try:
-            text = pytesseract.image_to_string(image, lang=_ocr_language()).strip()
-        except pytesseract.TesseractNotFoundError as exc:
-            raise DocumentPortalException(
-                "OCR engine Tesseract is not installed or is not on PATH",
-                exc,
-            ) from exc
-    else:
-        raise DocumentPortalException(f"Unsupported OCR_PROVIDER: {provider}")
+    if os.getenv("VERCEL") == "1":
+        raise DocumentPortalException(
+            "OCR is unavailable in the Groq-only Vercel deployment. "
+            "Upload text-based documents, or use the Docker deployment for OCR."
+        )
+
+    try:
+        text = pytesseract.image_to_string(image, lang=_ocr_language()).strip()
+    except pytesseract.TesseractNotFoundError as exc:
+        raise DocumentPortalException(
+            "OCR engine Tesseract is not installed or is not on PATH",
+            exc,
+        ) from exc
 
     if not text:
         return []

@@ -159,27 +159,21 @@ graph TD
 
 ### Deploy to Vercel
 
-The FastAPI application is exposed from the repository-root `main.py`. Vercel deployments need external persistence because function instances and their local files are temporary:
+The FastAPI application is exposed from the repository-root `main.py`. For a basic deployment, the only secret you need is `GROQ_API_KEY`.
 
 1. Import this GitHub repository into Vercel.
-2. Add a Vercel Blob store and an Upstash Redis database to the project.
-3. Configure these environment variables in Vercel:
+2. In **Settings → Environment Variables**, add:
 
    | Variable | Purpose |
    | :--- | :--- |
    | `GROQ_API_KEY` | Groq chat completions |
-   | `BLOB_READ_WRITE_TOKEN` | Private FAISS index archives |
-   | `UPSTASH_REDIS_REST_URL` | Session and chat-history storage |
-   | `UPSTASH_REDIS_REST_TOKEN` | Upstash authentication |
-   | `GOOGLE_CLOUD_VISION_API_KEY` | OCR for images and scanned PDF pages |
-   | `OCR_PROVIDER` | Set to `google_vision` |
    | `ENV` | Set to `production` |
    | `DEV_MODE` | Set to `0` |
 
-   Enable the Cloud Vision API for the Google Cloud project associated with its API key. Keep all keys in Vercel Environment Variables; never commit them to the repository.
-4. Redeploy after adding the variables.
+   `GROQ_API_KEY` is the only secret; `ENV` and `DEV_MODE` are ordinary settings. Keep the key in Vercel Environment Variables and never commit it to the repository.
+3. Redeploy after adding the variables.
 
-Uploads and FAISS indexes are stored in private Vercel Blob objects. Session metadata and chat history use Upstash Redis. Both are configured with a 30-day lifetime. This server-upload flow is limited to 4 MB total per upload by Vercel's function request-body limit; the interface blocks larger selections before upload.
+This Groq-only setup has no external persistence or OCR service. Uploaded files and FAISS indexes are kept in temporary `/tmp` storage, and session/chat history is held in function memory. Vercel may send a later request to a different or newly started function instance, so sessions can expire unexpectedly and users may need to upload documents again. Text-based documents are supported; image OCR and scanned-PDF OCR are unavailable on Vercel. Local/Docker deployments continue to use Tesseract for OCR. Uploads are limited to 4 MB total per request by Vercel's function request-body limit; the interface blocks larger selections before upload.
 
 ---
 
