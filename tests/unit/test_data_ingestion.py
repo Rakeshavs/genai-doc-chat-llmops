@@ -80,6 +80,8 @@ def test_scanned_pdf_page_falls_back_to_ocr(tmp_path, monkeypatch):
 def test_image_file_uses_tesseract(monkeypatch):
     import multi_doc_chat.utils.document_ops as document_ops
 
+    monkeypatch.delenv("VERCEL", raising=False)
+    monkeypatch.setenv("OCR_PROVIDER", "tesseract")
     monkeypatch.setattr(
         document_ops.pytesseract,
         "image_to_string",
@@ -94,3 +96,38 @@ def test_image_file_uses_tesseract(monkeypatch):
 
     assert len(docs) == 1
     assert docs[0].page_content == "Text from image"
+
+
+def test_image_ocr_uses_google_vision_when_configured(monkeypatch):
+    import multi_doc_chat.utils.document_ops as document_ops
+
+    class FakeResponse:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {
+                "responses": [
+                    {"fullTextAnnotation": {"text": "Text from Vision"}}
+                ]
+            }
+
+    def fake_post(url, headers, json, timeout):
+        assert url.endswith("/images:annotate")
+        assert headers["X-Goog-Api-Key"] == "test-key"
+        assert json["requests"][0]["features"][0]["type"] == "DOCUMENT_TEXT_DETECTION"
+        assert timeout == 30
+        return FakeResponse()
+
+    monkeypatch.setenv("VERCEL", "1")
+    monkeypatch.delenv("OCR_PROVIDER", raising=False)
+    monkeypatch.setenv("GOOGLE_CLOUD_VISION_API_KEY", "test-key")
+    monkeypatch.setattr(document_ops.requests, "post", fake_post)
+
+    docs = document_ops._ocr_image(
+        Image.new("RGB", (100, 100), "white"),
+        "scan.png",
+    )
+
+    assert len(docs) == 1
+    assert docs[0].page_content == "Text from Vision"

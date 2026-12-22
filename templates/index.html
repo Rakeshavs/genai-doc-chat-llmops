@@ -288,6 +288,7 @@
     let sessionFiles = JSON.parse(localStorage.getItem('mdc_session_files') || '[]');
     let chatHistory = JSON.parse(localStorage.getItem('mdc_chat_history') || '[]');
     let selectedFiles = [];
+    let uploadLimitBytes = null;
 
     // Initialize Marked options
     marked.setOptions({
@@ -419,6 +420,11 @@
       evt.preventDefault();
       if (selectedFiles.length === 0) {
         showToast('Please select at least one file to upload.', 'error');
+        return;
+      }
+      const selectedBytes = selectedFiles.reduce((total, file) => total + file.size, 0);
+      if (uploadLimitBytes && selectedBytes > uploadLimitBytes) {
+        showToast(`Vercel allows up to ${formatBytes(uploadLimitBytes)} per upload.`, 'error');
         return;
       }
 
@@ -783,6 +789,7 @@
         const res = await fetch('/api/config');
         if (!res.ok) return;
         const cfg = await res.json();
+        uploadLimitBytes = Number(cfg.upload_limit_bytes) || null;
         const badge = $('#mode-badge');
         badge.innerHTML = cfg.dev_mode
           ? '<span class="dot" style="background:#f59e0b"></span> DEV_MODE'

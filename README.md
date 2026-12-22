@@ -157,6 +157,30 @@ graph TD
    ```
    Access the server at `http://localhost:8080`.
 
+### Deploy to Vercel
+
+The FastAPI application is exposed from the repository-root `main.py`. Vercel deployments need external persistence because function instances and their local files are temporary:
+
+1. Import this GitHub repository into Vercel.
+2. Add a Vercel Blob store and an Upstash Redis database to the project.
+3. Configure these environment variables in Vercel:
+
+   | Variable | Purpose |
+   | :--- | :--- |
+   | `GROQ_API_KEY` | Groq chat completions |
+   | `BLOB_READ_WRITE_TOKEN` | Private FAISS index archives |
+   | `UPSTASH_REDIS_REST_URL` | Session and chat-history storage |
+   | `UPSTASH_REDIS_REST_TOKEN` | Upstash authentication |
+   | `GOOGLE_CLOUD_VISION_API_KEY` | OCR for images and scanned PDF pages |
+   | `OCR_PROVIDER` | Set to `google_vision` |
+   | `ENV` | Set to `production` |
+   | `DEV_MODE` | Set to `0` |
+
+   Enable the Cloud Vision API for the Google Cloud project associated with its API key. Keep all keys in Vercel Environment Variables; never commit them to the repository.
+4. Redeploy after adding the variables.
+
+Uploads and FAISS indexes are stored in private Vercel Blob objects. Session metadata and chat history use Upstash Redis. Both are configured with a 30-day lifetime. This server-upload flow is limited to 4 MB total per upload by Vercel's function request-body limit; the interface blocks larger selections before upload.
+
 ---
 
 ## Usage & API Endpoints

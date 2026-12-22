@@ -17,6 +17,15 @@ def test_upload_no_files_validation_error(client, clear_sessions, stub_ingestor)
     assert resp.status_code == 422
 
 
+def test_upload_size_helper_counts_file_bytes():
+    import main
+
+    class OversizedUpload:
+        size = 4_000_001
+
+    assert main._total_upload_size([OversizedUpload()]) == 4_000_001
+
+
 def test_upload_ingestor_failure_returns_500(client, clear_sessions, monkeypatch, tmp_dirs):
     import multi_doc_chat.src.document_ingestion.data_ingestion as di
     import main
