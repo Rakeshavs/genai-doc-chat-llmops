@@ -6,26 +6,31 @@ import structlog
 
 class CustomLogger:
     def __init__(self, log_dir="logs"):
-        self.logs_dir = os.path.join(os.getcwd(), log_dir)
-        os.makedirs(self.logs_dir, exist_ok=True)
-        log_file = f"{datetime.now().strftime('%m_%d_%Y_%H_%M_%S')}.log"
-        self.log_file_path = os.path.join(self.logs_dir, log_file)
+        self.log_file_path = None
+        if os.getenv("VERCEL") != "1":
+            self.logs_dir = os.path.join(os.getcwd(), log_dir)
+            os.makedirs(self.logs_dir, exist_ok=True)
+            log_file = f"{datetime.now().strftime('%m_%d_%Y_%H_%M_%S')}.log"
+            self.log_file_path = os.path.join(self.logs_dir, log_file)
 
     def get_logger(self, name=__file__):
         logger_name = os.path.basename(name)
 
-        file_handler = logging.FileHandler(self.log_file_path)
-        file_handler.setLevel(logging.INFO)
-        file_handler.setFormatter(logging.Formatter("%(message)s"))
-
         console_handler = logging.StreamHandler()
         console_handler.setLevel(logging.INFO)
         console_handler.setFormatter(logging.Formatter("%(message)s"))
+        handlers = [console_handler]
+
+        if self.log_file_path is not None:
+            file_handler = logging.FileHandler(self.log_file_path)
+            file_handler.setLevel(logging.INFO)
+            file_handler.setFormatter(logging.Formatter("%(message)s"))
+            handlers.append(file_handler)
 
         logging.basicConfig(
             level=logging.INFO,
             format="%(message)s",
-            handlers=[console_handler, file_handler]
+            handlers=handlers
         )
 
         structlog.configure(
