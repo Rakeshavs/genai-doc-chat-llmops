@@ -1,6 +1,7 @@
 import pathlib
 import pytest
 from langchain.schema import Document
+from PIL import Image
 
 from multi_doc_chat.src.document_ingestion.data_ingestion import (
     generate_session_id,
@@ -42,3 +43,54 @@ def test_faiss_manager_add_documents_idempotent(tmp_dirs, stub_model_loader):
     second = fm.add_documents(docs)
     assert first >= 0
     assert second == 0
+
+
+def test_scanned_pdf_page_falls_back_to_ocr(tmp_path, monkeypatch):
+    import multi_doc_chat.utils.document_ops as document_ops
+
+    pdf_path = tmp_path / "scanned.pdf"
+    pdf_path.write_bytes(b"%PDF")
+
+    class BlankPdfLoader:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def load(self):
+            return [Document(page_content="Scanned heading", metadata={"source": str(pdf_path), "page": 0})]
+
+    monkeypatch.setattr(document_ops, "PyPDFLoader", BlankPdfLoader)
+    monkeypatch.setattr(
+        document_ops,
+        "_ocr_pdf_pages",
+        lambda path, pages: [
+            Document(
+                page_content="OCR extracted text",
+                metadata={"source": str(path), "page": pages[0], "ocr": True},
+            )
+        ],
+    )
+
+    docs = document_ops.load_documents([pdf_path])
+
+    assert len(docs) == 1
+    assert docs[0].page_content == "OCR extracted text"
+    assert docs[0].metadata["ocr"] is True
+
+
+def test_image_file_uses_tesseract(monkeypatch):
+    import multi_doc_chat.utils.document_ops as document_ops
+
+    monkeypatch.setattr(
+        document_ops.pytesseract,
+        "image_to_string",
+        lambda image, lang: "Text from image",
+    )
+
+    docs = document_ops._ocr_image(
+        Image.new("RGB", (100, 100), "white"),
+        "scan.png",
+        None,
+    )
+
+    assert len(docs) == 1
+    assert docs[0].page_content == "Text from image"

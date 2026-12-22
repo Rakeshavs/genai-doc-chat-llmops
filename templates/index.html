@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>MultiDocChat — Intelligent Document Assistant</title>
   <link rel="stylesheet" href="/static/styles.css" />
-  <meta name="color-scheme" content="dark" />
+  <meta name="color-scheme" content="light" />
   <!-- CDN Links for premium libraries -->
   <script src="https://unpkg.com/lucide@latest"></script>
   <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
@@ -13,8 +13,15 @@
 <body>
   <header>
     <h1><i data-lucide="brain-circuit"></i> MultiDocChat</h1>
-    <div id="session-badge" class="badge" style="display: none;">
-      <span class="dot"></span> Active Session
+    <div class="header-actions">
+      <div id="mode-badge" class="badge" style="display: none;"></div>
+      <div id="session-badge" class="badge" style="display: none;">
+        <span class="dot"></span> Active Session
+      </div>
+      <button id="ops-toggle-btn" class="ops-toggle-btn active" type="button" style="display: none;">
+        <i data-lucide="activity" style="width: 14px; height: 14px;"></i>
+        Live LLMOps
+      </button>
     </div>
   </header>
 
@@ -30,12 +37,12 @@
         <div id="dropzone">
           <i id="dropzone-icon" data-lucide="cloud-upload"></i>
           <p class="title">Drag & drop files here</p>
-          <p class="sub">Supports PDF, DOCX, and TXT files</p>
+          <p class="sub">Supports PDF, DOCX, TXT, and image files</p>
           <p style="color: var(--text-muted); font-size: 11px;">or</p>
           <label class="btn-choose">
             <i data-lucide="plus" style="width: 14px; height: 14px;"></i>
             Choose Files
-            <input id="file-input" type="file" name="files" multiple hidden />
+            <input id="file-input" type="file" name="files" multiple accept=".pdf,.docx,.txt,.png,.jpg,.jpeg,.tif,.tiff,.bmp" hidden />
           </label>
         </div>
 
@@ -52,8 +59,8 @@
     </section>
 
     <!-- View 2: Dashboard/Chat screen -->
-    <section id="chat" style="display: none;">
-      <!-- Sidebar containing loaded document lists and options -->
+    <section id="chat" class="with-ops" style="display: none;">
+      <!-- Sidebar containing loaded document lists and live pipeline controls -->
       <aside class="glass-panel chat-sidebar">
         <div>
           <div class="sidebar-header">
@@ -62,6 +69,42 @@
           </div>
           <div id="sidebar-files-list" class="sidebar-files" style="margin-top: 10px;">
             <!-- Files loaded into session will appear here -->
+          </div>
+        </div>
+
+        <div>
+          <div class="sidebar-header" style="margin-bottom: 8px;">
+            <i data-lucide="sliders" style="width: 14px; height: 14px;"></i>
+            Pipeline Controls
+          </div>
+          <div class="controls-card">
+            <div class="control-group">
+              <label class="control-label" for="ctrl-provider"><span>LLM Provider</span></label>
+              <select id="ctrl-provider" class="control-select">
+                <option value="groq">groq</option>
+              </select>
+            </div>
+            <div class="control-group">
+              <label class="control-label" for="ctrl-search"><span>Search Strategy</span></label>
+              <select id="ctrl-search" class="control-select">
+                <option value="mmr">MMR (Diverse)</option>
+                <option value="similarity">Similarity (Top-K)</option>
+              </select>
+            </div>
+            <div class="control-group" id="ctrl-lambda-wrap">
+              <label class="control-label" for="ctrl-lambda">
+                <span>MMR Diversity (λ)</span>
+                <span id="ctrl-lambda-val">0.5</span>
+              </label>
+              <input id="ctrl-lambda" class="control-range" type="range" min="0" max="1" step="0.1" value="0.5" />
+            </div>
+            <div class="control-group">
+              <label class="control-label" for="ctrl-k">
+                <span>Top-K Chunks</span>
+                <span id="ctrl-k-val">5</span>
+              </label>
+              <input id="ctrl-k" class="control-range" type="range" min="1" max="10" step="1" value="5" />
+            </div>
           </div>
         </div>
 
@@ -82,8 +125,19 @@
 
         <!-- Composer / Input Area -->
         <div class="composer-container">
+          <div id="mention-drawer" class="mention-drawer">
+            <div class="mention-header">Reference Indexed Document</div>
+            <div id="mention-items"></div>
+          </div>
+          <div class="composer-context">
+            <div class="composer-context-title">
+              <i data-lucide="sparkles" aria-hidden="true"></i>
+              <span>Ask your documents</span>
+            </div>
+            <div id="composer-sources" class="composer-sources" aria-label="Indexed documents"></div>
+          </div>
           <div class="composer">
-            <textarea id="message-input" rows="1" placeholder="Ask a question about your documents..." disabled></textarea>
+            <textarea id="message-input" rows="1" placeholder="Ask about your documents — type @ to reference a file..." disabled></textarea>
             
             <div id="thinking-indicator" style="display: none; margin-right: 8px; margin-bottom: 8px;">
               <div class="typing-indicator">
@@ -97,8 +151,99 @@
               <i data-lucide="send" style="width: 16px; height: 16px;"></i>
             </button>
           </div>
+          <div class="composer-hint">
+            <span>Enter to send <span aria-hidden="true">·</span> Shift + Enter for a new line</span>
+            <span class="composer-model"><span class="dot"></span> Groq</span>
+          </div>
         </div>
       </article>
+
+      <!-- Right Panel: Live LLMOps & Pipeline Inspector -->
+      <aside id="ops-panel" class="glass-panel ops-panel">
+        <div class="ops-tabs">
+          <button type="button" class="ops-tab active" data-tab="pipeline">Live Pipeline</button>
+          <button type="button" class="ops-tab" data-tab="metrics">Session Metrics</button>
+        </div>
+
+        <!-- Tab 1: Live Pipeline -->
+        <div id="tab-pipeline" class="ops-body">
+          <div class="ops-section-title">Execution Trace</div>
+
+          <div id="stage-rewrite" class="pipeline-stage">
+            <div class="stage-header">
+              <span class="stage-title"><span class="stage-dot"></span> 1. Query Contextualizer</span>
+              <span id="stage-rewrite-ms" class="stage-ms">—</span>
+            </div>
+            <div id="stage-rewrite-detail" class="stage-detail">Waiting for query...</div>
+          </div>
+
+          <div id="stage-retrieve" class="pipeline-stage">
+            <div class="stage-header">
+              <span class="stage-title"><span class="stage-dot"></span> 2. FAISS Vector Retrieval</span>
+              <span id="stage-retrieve-ms" class="stage-ms">—</span>
+            </div>
+            <div id="stage-retrieve-detail" class="stage-detail">MMR / Similarity search idle</div>
+          </div>
+
+          <div id="stage-generate" class="pipeline-stage">
+            <div class="stage-header">
+              <span class="stage-title"><span class="stage-dot"></span> 3. LLM Synthesis</span>
+              <span id="stage-generate-ms" class="stage-ms">—</span>
+            </div>
+            <div id="stage-generate-detail" class="stage-detail">Ready to stream response</div>
+          </div>
+
+          <div class="latency-bar-wrap">
+            <div class="ops-section-title" style="margin-top: 4px;">Latency Breakdown</div>
+            <div class="latency-bar">
+              <div id="lat-seg-rewrite" class="lat-seg-rewrite" style="width: 0%;"></div>
+              <div id="lat-seg-retrieve" class="lat-seg-retrieve" style="width: 0%;"></div>
+              <div id="lat-seg-synth" class="lat-seg-synth" style="width: 0%;"></div>
+            </div>
+            <div class="latency-legend">
+              <span>Rewrite</span>
+              <span>Retrieval</span>
+              <span>Synthesis</span>
+              <span id="lat-total-label">0 ms</span>
+            </div>
+          </div>
+
+          <div>
+            <div class="ops-section-title" style="margin-top: 4px;">Retrieved Context Chunks</div>
+            <div id="chunks-list" style="display: flex; flex-direction: column; gap: 8px;">
+              <div class="stage-detail">Ask a question to inspect retrieved document chunks &amp; citations.</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab 2: Session Metrics -->
+        <div id="tab-metrics" class="ops-body" style="display: none;">
+          <div class="ops-section-title">Live LLMOps Telemetry</div>
+          <div class="kpi-grid">
+            <div class="kpi-card">
+              <div class="kpi-label">Total Queries</div>
+              <div id="kpi-queries" class="kpi-value">0</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">Avg Latency</div>
+              <div id="kpi-avg-lat" class="kpi-value">0 ms</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">P95 Latency</div>
+              <div id="kpi-p95-lat" class="kpi-value">0 ms</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">Approx Tokens</div>
+              <div id="kpi-tokens" class="kpi-value">0</div>
+            </div>
+          </div>
+
+          <div class="ops-section-title" style="margin-top: 6px;">Recent Query Traces</div>
+          <div id="traces-list" style="display: flex; flex-direction: column; gap: 6px;">
+            <div class="stage-detail">No queries recorded yet.</div>
+          </div>
+        </div>
+      </aside>
     </section>
   </main>
 
@@ -294,13 +439,7 @@
         const fd = new FormData();
         selectedFiles.forEach(f => fd.append('files', f));
 
-        const uploadPromise = fetch('/upload', { method: 'POST', body: fd });
-        
-        // Wait for both the minimum visual steps and the upload request to finish
-        const [res] = await Promise.all([
-          uploadPromise,
-          new Promise(resolve => setTimeout(resolve, 3500)) // ensure steps have run
-        ]);
+        const res = await fetch('/upload', { method: 'POST', body: fd });
 
         clearInterval(progressInterval);
 
@@ -350,10 +489,14 @@
       $('#uploader').style.display = 'none';
       $('#chat').style.display = 'grid';
       $('#session-badge').style.display = 'inline-flex';
+      $('#ops-toggle-btn').style.display = 'inline-flex';
+      $('#mode-badge').style.display = 'inline-flex';
       
       // Update sidebar files list
       const sidebarFilesEl = $('#sidebar-files-list');
       sidebarFilesEl.innerHTML = '';
+      const composerSourcesEl = $('#composer-sources');
+      composerSourcesEl.replaceChildren();
       sessionFiles.forEach(filename => {
         const fileDiv = document.createElement('div');
         fileDiv.className = 'sidebar-file-item';
@@ -363,20 +506,176 @@
         `;
         sidebarFilesEl.appendChild(fileDiv);
       });
+      sessionFiles.slice(0, 3).forEach(filename => {
+        const token = document.createElement('span');
+        token.className = 'composer-source-token';
+
+        const icon = document.createElement('i');
+        icon.setAttribute('data-lucide', getFileIcon(filename));
+        icon.setAttribute('aria-hidden', 'true');
+
+        const label = document.createElement('span');
+        label.textContent = filename;
+        label.title = filename;
+
+        token.append(icon, label);
+        composerSourcesEl.appendChild(token);
+      });
+      if (sessionFiles.length > 3) {
+        const overflow = document.createElement('span');
+        overflow.className = 'composer-source-overflow';
+        overflow.textContent = `+${sessionFiles.length - 3} more`;
+        composerSourcesEl.appendChild(overflow);
+      }
       lucide.createIcons();
 
       // Enable text input controls
       $('#message-input').disabled = false;
       $('#send-btn').disabled = false;
 
-      // Render existing chat history
+      // Render existing chat history and refresh telemetry
       renderChatHistory();
+      refreshTelemetry();
     }
 
     function switchToUploadView() {
       $('#chat').style.display = 'none';
       $('#session-badge').style.display = 'none';
+      $('#ops-toggle-btn').style.display = 'none';
+      $('#mode-badge').style.display = 'none';
       $('#uploader').style.display = 'block';
+    }
+
+    // Astryx-adapted RAG prompt categories & suggestion cards
+    const RAG_CATEGORIES = [
+      { key: 'summarize', label: 'Summarize & Extract', icon: 'file-text' },
+      { key: 'compare', label: 'Compare & Cross-Check', icon: 'git-compare' },
+      { key: 'technical', label: 'Technical & Docs', icon: 'code-2' },
+    ];
+
+    const RAG_SUGGESTIONS = {
+      summarize: [
+        {
+          heading: 'Executive summary',
+          body: 'Distill key takeaways and conclusions across all indexed documents',
+          prompt: 'Provide an executive summary of the uploaded documents with key takeaways.',
+        },
+        {
+          heading: 'Key entities & metrics',
+          body: 'Extract important dates, figures, names, and KPIs',
+          prompt: 'Extract all key metrics, dates, and named entities from the documents.',
+        },
+        {
+          heading: 'Action items & risks',
+          body: 'List action items, obligations, or risks mentioned in the files',
+          prompt: 'List the main action items, requirements, and potential risks mentioned.',
+        },
+        {
+          heading: 'Section-by-section outline',
+          body: 'Generate a structured breakdown of the main topics',
+          prompt: 'Give me a structured section-by-section outline of these documents.',
+        },
+      ],
+      compare: [
+        {
+          heading: 'Compare documents',
+          body: 'Contrast key differences and overlaps across uploaded files',
+          prompt: 'Compare the main themes and differences across the uploaded documents.',
+        },
+        {
+          heading: 'Find contradictions',
+          body: 'Identify conflicting statements or numbers across sources',
+          prompt: 'Are there any contradictions or discrepancies between the documents?',
+        },
+        {
+          heading: 'Synthesize unified brief',
+          body: 'Combine insights from multiple sources into one answer',
+          prompt: 'Synthesize the shared conclusions from all documents into a single brief.',
+        },
+        {
+          heading: 'Verify with citations',
+          body: 'Check which document supports a specific claim or topic',
+          prompt: 'Which document and section provides the primary evidence for',
+        },
+      ],
+      technical: [
+        {
+          heading: 'Architecture overview',
+          body: 'Explain the system design, components, and data flow',
+          prompt: 'Explain the system architecture and core components described in the docs.',
+        },
+        {
+          heading: 'API & config reference',
+          body: 'List endpoints, parameters, or configuration options',
+          prompt: 'Summarize the API endpoints, parameters, and configuration options.',
+        },
+        {
+          heading: 'Edge cases & limits',
+          body: 'Find error handling, constraints, or failure modes',
+          prompt: 'What limitations, constraints, or error-handling details are documented?',
+        },
+        {
+          heading: 'Step-by-step runbook',
+          body: 'Turn technical documentation into an actionable checklist',
+          prompt: 'Create a step-by-step implementation checklist based on the documentation.',
+        },
+      ],
+    };
+
+    let activeLandingCategory = 'summarize';
+
+    function renderLandingWelcome(messagesEl) {
+      const suggestions = RAG_SUGGESTIONS[activeLandingCategory] || [];
+      messagesEl.innerHTML = `
+        <div class="landing-welcome">
+          <div class="landing-hero-badge">
+            <i data-lucide="sparkles" style="width: 13px; height: 13px;"></i>
+            ${sessionFiles.length} ${sessionFiles.length === 1 ? 'Document' : 'Documents'} Indexed &amp; Ready
+          </div>
+          <div>
+            <h2 class="landing-title">What would you like to explore?</h2>
+            <p class="landing-subtitle" style="margin-top: 6px;">
+              Start with a suggested workflow or ask a question about your indexed documents. Type <code>@</code> in the composer to reference a specific file.
+            </p>
+          </div>
+          <div class="category-pills">
+            ${RAG_CATEGORIES.map(cat => `
+              <button type="button" class="category-pill ${cat.key === activeLandingCategory ? 'active' : ''}" data-cat="${cat.key}">
+                <i data-lucide="${cat.icon}" style="width: 14px; height: 14px;"></i>
+                ${cat.label}
+              </button>
+            `).join('')}
+          </div>
+          <div class="suggestion-grid">
+            ${suggestions.map((s, idx) => `
+              <div class="suggestion-card" data-idx="${idx}">
+                <div class="suggestion-card-title">${escapeHTML(s.heading)}</div>
+                <div class="suggestion-card-body">${escapeHTML(s.body)}</div>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      `;
+      lucide.createIcons();
+
+      messagesEl.querySelectorAll('.category-pill').forEach(btn => {
+        btn.addEventListener('click', () => {
+          activeLandingCategory = btn.getAttribute('data-cat');
+          renderLandingWelcome(messagesEl);
+        });
+      });
+
+      messagesEl.querySelectorAll('.suggestion-card').forEach(card => {
+        card.addEventListener('click', () => {
+          const idx = parseInt(card.getAttribute('data-idx'), 10);
+          const item = suggestions[idx];
+          if (!item) return;
+          const input = $('#message-input');
+          input.value = item.prompt;
+          input.focus();
+          input.dispatchEvent(new Event('input'));
+        });
+      });
     }
 
     function renderChatHistory() {
@@ -384,27 +683,35 @@
       messagesEl.innerHTML = '';
 
       if (chatHistory.length === 0) {
-        // Show welcome empty state
-        messagesEl.innerHTML = `
-          <div class="welcome-card">
-            <div class="welcome-icon-box">
-              <i data-lucide="message-square"></i>
-            </div>
-            <h3>Ask Anything</h3>
-            <p>Your document knowledge base is ready. Type a question below to start exploring your documents.</p>
-          </div>
-        `;
-        lucide.createIcons();
+        renderLandingWelcome(messagesEl);
         return;
       }
 
       chatHistory.forEach(msg => {
-        appendBubbleToDOM(msg.role, msg.content);
+        appendBubbleToDOM(msg.role, msg.content, msg.telemetry || null);
       });
       messagesEl.scrollTop = messagesEl.scrollHeight;
     }
 
-    function appendBubbleToDOM(role, content) {
+    function buildMetaBarHTML(telemetry) {
+      if (!telemetry) return '';
+      const chips = (telemetry.chunks || []).slice(0, 3).map(c => {
+        const page = c.page !== null && c.page !== undefined ? ` p.${c.page}` : '';
+        return `<span class="source-chip">${escapeHTML(c.source)}${page}</span>`;
+      }).join('');
+      return `
+        <div class="msg-meta-bar">
+          <span>${telemetry.total_ms} ms</span>
+          <span>•</span>
+          <span>${telemetry.chunks_retrieved} chunks</span>
+          <span>•</span>
+          <span>~${telemetry.approx_context_tokens} ctx tok</span>
+          ${chips}
+        </div>
+      `;
+    }
+
+    function appendBubbleToDOM(role, content, telemetry = null) {
       const messagesEl = $('#messages');
       
       // Remove welcome card if it exists
@@ -414,24 +721,111 @@
       const bubbleWrapper = document.createElement('div');
       bubbleWrapper.className = `bubble-wrapper ${role}`;
 
-      let innerHTML = '';
       if (role === 'user') {
-        innerHTML = `
-          <div class="bubble user">${escapeHTML(content)}</div>
-        `;
+        bubbleWrapper.innerHTML = `<div class="bubble user">${escapeHTML(content)}</div>`;
       } else {
-        // Render Markdown safely
-        const renderedMarkdown = marked.parse(content);
-        innerHTML = `
+        const renderedMarkdown = marked.parse(content || '');
+        bubbleWrapper.innerHTML = `
           <div class="ai-avatar"><i data-lucide="sparkles" style="width: 14px; height: 14px;"></i></div>
-          <div class="bubble assistant">${renderedMarkdown}</div>
+          <div class="bubble assistant">${renderedMarkdown}${buildMetaBarHTML(telemetry)}</div>
         `;
       }
 
-      bubbleWrapper.innerHTML = innerHTML;
       messagesEl.appendChild(bubbleWrapper);
       lucide.createIcons();
       messagesEl.scrollTop = messagesEl.scrollHeight;
+      return bubbleWrapper;
+    }
+
+    function resetPipelineInspector() {
+      ['rewrite', 'retrieve', 'generate'].forEach(st => {
+        const el = $(`#stage-${st}`);
+        el.className = 'pipeline-stage';
+        $(`#stage-${st}-ms`).textContent = '—';
+      });
+      $('#stage-rewrite-detail').textContent = 'Waiting...';
+      $('#stage-retrieve-detail').textContent = 'Waiting...';
+      $('#stage-generate-detail').textContent = 'Waiting...';
+      $('#lat-seg-rewrite').style.width = '0%';
+      $('#lat-seg-retrieve').style.width = '0%';
+      $('#lat-seg-synth').style.width = '0%';
+      $('#lat-total-label').textContent = '0 ms';
+      $('#chunks-list').innerHTML = '<div class="stage-detail">Retrieving chunks...</div>';
+    }
+
+    function renderChunks(chunks) {
+      const list = $('#chunks-list');
+      if (!chunks || chunks.length === 0) {
+        list.innerHTML = '<div class="stage-detail">No chunks returned.</div>';
+        return;
+      }
+      list.innerHTML = chunks.map(c => `
+        <div class="chunk-card">
+          <div class="chunk-meta">
+            <span>#${c.index} • ${escapeHTML(c.source)}</span>
+            <span>${c.page !== null && c.page !== undefined ? 'p.' + c.page : 'chunk'}</span>
+          </div>
+          <div class="chunk-snippet">${escapeHTML(c.snippet)}</div>
+        </div>
+      `).join('');
+    }
+
+    function updateLatencyBar(t) {
+      const total = Math.max(1, t.total_ms || 1);
+      $('#lat-seg-rewrite').style.width = `${(t.rewrite_ms / total) * 100}%`;
+      $('#lat-seg-retrieve').style.width = `${(t.retrieval_ms / total) * 100}%`;
+      $('#lat-seg-synth').style.width = `${(t.synthesis_ms / total) * 100}%`;
+      $('#lat-total-label').textContent = `${t.total_ms} ms`;
+    }
+
+    async function loadAppConfig() {
+      try {
+        const res = await fetch('/api/config');
+        if (!res.ok) return;
+        const cfg = await res.json();
+        const badge = $('#mode-badge');
+        badge.innerHTML = cfg.dev_mode
+          ? '<span class="dot" style="background:#f59e0b"></span> DEV_MODE'
+          : `<span class="dot"></span> LIVE • ${escapeHTML(cfg.active_provider.toUpperCase())}`;
+
+        const sel = $('#ctrl-provider');
+        if (cfg.providers && Object.keys(cfg.providers).length > 0) {
+          sel.innerHTML = Object.entries(cfg.providers).map(([k, v]) =>
+            `<option value="${k}" ${k === cfg.active_provider ? 'selected' : ''}>${k} (${escapeHTML(v.model_name || '')})</option>`
+          ).join('');
+        }
+      } catch (e) {
+        console.warn('Could not load config:', e);
+      }
+    }
+
+    async function refreshTelemetry() {
+      try {
+        const res = await fetch('/api/telemetry');
+        if (!res.ok) return;
+        const data = await res.json();
+        $('#kpi-queries').textContent = data.total_queries;
+        $('#kpi-avg-lat').textContent = `${data.avg_latency_ms} ms`;
+        $('#kpi-p95-lat').textContent = `${data.p95_latency_ms} ms`;
+        $('#kpi-tokens').textContent = data.total_approx_tokens;
+
+        const tracesEl = $('#traces-list');
+        if (!data.recent_traces || data.recent_traces.length === 0) {
+          tracesEl.innerHTML = '<div class="stage-detail">No queries recorded yet.</div>';
+          return;
+        }
+        tracesEl.innerHTML = data.recent_traces.map(tr => `
+          <div class="trace-row">
+            <div class="trace-top">
+              <span>${escapeHTML(tr.provider)} • ${escapeHTML((tr.search_type || 'mmr').toUpperCase())}</span>
+              <span style="color: var(--accent-emerald);">${tr.total_ms} ms</span>
+            </div>
+            <div class="trace-sub">${escapeHTML(tr.original_query || '')}</div>
+          </div>
+        `).join('');
+      } catch (e) {
+        console.warn('Telemetry fetch failed:', e);
+      }
     }
 
     function escapeHTML(str) {
@@ -458,31 +852,101 @@
       input.value = '';
       input.rows = 1;
       toggleThinking(true);
+      resetPipelineInspector();
+
+      const payload = {
+        session_id: sessionId,
+        message: text,
+        llm_provider: $('#ctrl-provider').value,
+        search_type: $('#ctrl-search').value,
+        k: parseInt($('#ctrl-k').value, 10),
+        lambda_mult: parseFloat($('#ctrl-lambda').value),
+      };
+
+      const wrapper = appendBubbleToDOM('assistant', '...');
+      const bubbleEl = wrapper.querySelector('.bubble.assistant');
+      let streamedText = '';
 
       try {
-        const res = await fetch('/chat', {
+        const res = await fetch('/chat/stream', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ session_id: sessionId, message: text })
+          body: JSON.stringify(payload)
         });
 
         if (!res.ok) {
           const errData = await res.json();
-          // Session expired or invalid checks
           if (res.status === 400 && (errData.detail.includes('session_id') || errData.detail.includes('expired'))) {
             throw new Error('SESSION_EXPIRED');
           }
           throw new Error(errData.detail || 'Chat query failed');
         }
 
-        const data = await res.json();
-        
-        chatHistory.push({ role: 'assistant', content: data.answer });
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        let finalTelemetry = null;
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+
+          const parts = buffer.split('\n\n');
+          buffer = parts.pop() || '';
+
+          for (const part of parts) {
+            const lines = part.split('\n');
+            let evName = 'message';
+            let dataStr = '';
+            for (const line of lines) {
+              if (line.startsWith('event: ')) evName = line.slice(7).trim();
+              else if (line.startsWith('data: ')) dataStr += line.slice(6);
+            }
+            if (!dataStr) continue;
+            const evData = JSON.parse(dataStr);
+
+            if (evName === 'stage') {
+              const st = evData.stage;
+              const stageEl = $(`#stage-${st}`);
+              if (evData.status === 'running') {
+                stageEl.className = 'pipeline-stage running';
+              } else if (evData.status === 'done') {
+                stageEl.className = 'pipeline-stage done';
+                $(`#stage-${st}-ms`).textContent = `${evData.duration_ms} ms`;
+                if (st === 'rewrite') {
+                  $('#stage-rewrite-detail').textContent = `Rewritten: "${evData.rewritten_query}"`;
+                } else if (st === 'retrieve') {
+                  $('#stage-retrieve-detail').textContent = `Fetched ${evData.chunks_retrieved} chunks (${payload.search_type.toUpperCase()})`;
+                  renderChunks(evData.chunks);
+                }
+              }
+            } else if (evName === 'token') {
+              streamedText += evData.token;
+              bubbleEl.innerHTML = marked.parse(streamedText);
+              $('#messages').scrollTop = $('#messages').scrollHeight;
+            } else if (evName === 'done') {
+              finalTelemetry = evData.telemetry;
+              streamedText = evData.answer || streamedText;
+              const genEl = $('#stage-generate');
+              genEl.className = 'pipeline-stage done';
+              $('#stage-generate-ms').textContent = `${finalTelemetry.synthesis_ms} ms`;
+              $('#stage-generate-detail').textContent = `${payload.llm_provider} • ~${finalTelemetry.approx_answer_tokens} output tokens`;
+              updateLatencyBar(finalTelemetry);
+              bubbleEl.innerHTML = marked.parse(streamedText) + buildMetaBarHTML(finalTelemetry);
+            } else if (evName === 'error') {
+              throw new Error(evData.detail || 'Stream error');
+            }
+          }
+        }
+
+        chatHistory.push({ role: 'assistant', content: streamedText, telemetry: finalTelemetry });
         localStorage.setItem('mdc_chat_history', JSON.stringify(chatHistory));
-        appendBubbleToDOM('assistant', data.answer);
+        refreshTelemetry();
 
       } catch (e) {
         console.error(e);
+        wrapper.remove();
         if (e.message === 'SESSION_EXPIRED') {
           showToast('Session has expired. Please re-upload documents.', 'error');
           clearSession();
@@ -511,6 +975,55 @@
       switchToUploadView();
     }
 
+    function setupMentionDrawer() {
+      const input = $('#message-input');
+      const drawer = $('#mention-drawer');
+      const itemsEl = $('#mention-items');
+
+      input.addEventListener('input', () => {
+        const val = input.value;
+        const atIdx = val.lastIndexOf('@');
+        if (atIdx === -1 || (atIdx > 0 && !/\s/.test(val[atIdx - 1]))) {
+          drawer.style.display = 'none';
+          return;
+        }
+        const query = val.slice(atIdx + 1).toLowerCase();
+        if (query.includes(' ')) {
+          drawer.style.display = 'none';
+          return;
+        }
+        const matches = sessionFiles.filter(f => f.toLowerCase().includes(query));
+        if (matches.length === 0) {
+          drawer.style.display = 'none';
+          return;
+        }
+        itemsEl.innerHTML = matches.map(f => `
+          <div class="mention-item" data-file="${escapeHTML(f)}">
+            <i data-lucide="${getFileIcon(f)}" style="width: 14px; height: 14px; color: var(--accent-indigo);"></i>
+            <span>${escapeHTML(f)}</span>
+            <span class="mention-hint">Insert</span>
+          </div>
+        `).join('');
+        drawer.style.display = 'flex';
+        lucide.createIcons();
+
+        itemsEl.querySelectorAll('.mention-item').forEach(el => {
+          el.addEventListener('click', () => {
+            const fname = el.getAttribute('data-file');
+            input.value = val.slice(0, atIdx) + `@${fname} `;
+            drawer.style.display = 'none';
+            input.focus();
+          });
+        });
+      });
+
+      document.addEventListener('click', (e) => {
+        if (!drawer.contains(e.target) && e.target !== input) {
+          drawer.style.display = 'none';
+        }
+      });
+    }
+
     // Set up Auto-resizing Textarea logic
     function setupTextareaAutoResize() {
       const textarea = $('#message-input');
@@ -525,6 +1038,7 @@
     window.addEventListener('DOMContentLoaded', () => {
       // Create global icons
       lucide.createIcons();
+      loadAppConfig();
 
       // Check for active session on load
       if (sessionId && sessionFiles.length > 0) {
@@ -532,6 +1046,38 @@
       } else {
         switchToUploadView();
       }
+
+      // Ops Panel toggle & tabs
+      $('#ops-toggle-btn').addEventListener('click', () => {
+        const chatEl = $('#chat');
+        const opsEl = $('#ops-panel');
+        const btn = $('#ops-toggle-btn');
+        const showing = chatEl.classList.toggle('with-ops');
+        opsEl.style.display = showing ? 'flex' : 'none';
+        btn.classList.toggle('active', showing);
+      });
+
+      $$('.ops-tab').forEach(tab => {
+        tab.addEventListener('click', () => {
+          $$('.ops-tab').forEach(t => t.classList.remove('active'));
+          tab.classList.add('active');
+          const target = tab.getAttribute('data-tab');
+          $('#tab-pipeline').style.display = target === 'pipeline' ? 'flex' : 'none';
+          $('#tab-metrics').style.display = target === 'metrics' ? 'flex' : 'none';
+          if (target === 'metrics') refreshTelemetry();
+        });
+      });
+
+      // Pipeline controls live labels
+      $('#ctrl-lambda').addEventListener('input', (e) => {
+        $('#ctrl-lambda-val').textContent = e.target.value;
+      });
+      $('#ctrl-k').addEventListener('input', (e) => {
+        $('#ctrl-k-val').textContent = e.target.value;
+      });
+      $('#ctrl-search').addEventListener('change', (e) => {
+        $('#ctrl-lambda-wrap').style.display = e.target.value === 'mmr' ? 'flex' : 'none';
+      });
 
       // Add listeners
       $('#upload-form').addEventListener('submit', handleUpload);
@@ -546,6 +1092,7 @@
       });
 
       setupTextareaAutoResize();
+      setupMentionDrawer();
 
       // Drag and drop setup
       const dropzone = $('#dropzone');

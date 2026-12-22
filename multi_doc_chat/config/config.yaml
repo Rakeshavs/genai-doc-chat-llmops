@@ -1,6 +1,6 @@
 embedding_model:
-  provider: "huggingface"
-  model_name: "sentence-transformers/all-MiniLM-L6-v2"
+  provider: "local_hash"
+  model_name: "local-hash-384"
 
 retriever:
   
@@ -16,22 +16,3 @@ llm:
     model_name: "openai/gpt-oss-20b"
     temperature: 0
     max_output_tokens: 2048
-
-  google:
-    provider: "google"
-    model_name: "gemini-2.0-flash"
-    temperature: 0
-    max_output_tokens: 2048
-
-  openai:
-    provider: "openai"
-    model_name: "gpt-4o"
-    temperature: 0.7
-    max_output_tokens: 2048
-
-  openrouter:
-    provider: "openrouter"
-    model_name: "deepseek/deepseek-chat"
-    temperature: 0.7
-    max_output_tokens: 2048
-    base_url: "https://openrouter.ai/api/v1"

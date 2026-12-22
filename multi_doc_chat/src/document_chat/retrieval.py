@@ -1,7 +1,8 @@
 import sys
 import os
+import time
 from operator import itemgetter
-from typing import List, Optional, Dict, Any
+from typing import List, Optional, Dict, Any, Iterator
 
 from langchain_core.messages import BaseMessage
 from langchain_core.output_parsers import StrOutputParser
@@ -26,12 +27,13 @@ class ConversationalRAG:
         answer = rag.invoke("What is ...?", chat_history=[])
     """
 
-    def __init__(self, session_id: Optional[str], retriever=None):
+    def __init__(self, session_id: Optional[str], retriever=None, llm_provider: Optional[str] = None):
         try:
             self.session_id = session_id
+            self.llm_provider = llm_provider
 
             # Load LLM and prompts once
-            self.llm = self._load_llm()
+            self.llm = self._load_llm(provider_override=llm_provider)
             self.contextualize_prompt: ChatPromptTemplate = PROMPT_REGISTRY[
                 PromptType.CONTEXTUALIZE_QUESTION.value
             ]
@@ -146,11 +148,196 @@ class ConversationalRAG:
             log.error("Failed to invoke ConversationalRAG", error=str(e))
             raise DocumentPortalException("Invocation error in ConversationalRAG", sys)
 
+    def invoke_with_trace(
+        self, user_input: str, chat_history: Optional[List[BaseMessage]] = None
+    ) -> Dict[str, Any]:
+        """Invoke the LCEL pipeline and return answer + per-stage telemetry."""
+        try:
+            if self.retriever is None:
+                raise DocumentPortalException(
+                    "RAG chain not initialized. Call load_retriever_from_faiss() before invoke_with_trace().", sys
+                )
+            chat_history = chat_history or []
+            t0 = time.perf_counter()
+
+            # Stage 1: Question contextualization
+            t_rw = time.perf_counter()
+            question_rewriter = (
+                {"input": itemgetter("input"), "chat_history": itemgetter("chat_history")}
+                | self.contextualize_prompt
+                | self.llm
+                | StrOutputParser()
+            )
+            rewritten_query = question_rewriter.invoke(
+                {"input": user_input, "chat_history": chat_history}
+            )
+            rewrite_ms = round((time.perf_counter() - t_rw) * 1000, 1)
+
+            # Stage 2: Retrieval (MMR / Similarity)
+            t_ret = time.perf_counter()
+            docs = self.retriever.invoke(rewritten_query)
+            retrieval_ms = round((time.perf_counter() - t_ret) * 1000, 1)
+
+            formatted_context = self._format_docs(docs)
+
+            # Stage 3: QA Synthesis
+            t_gen = time.perf_counter()
+            qa_chain = self.qa_prompt | self.llm | StrOutputParser()
+            answer = qa_chain.invoke(
+                {
+                    "context": formatted_context,
+                    "input": user_input,
+                    "chat_history": chat_history,
+                }
+            )
+            synthesis_ms = round((time.perf_counter() - t_gen) * 1000, 1)
+            total_ms = round((time.perf_counter() - t0) * 1000, 1)
+
+            if not answer:
+                answer = "no answer generated."
+            validated = ChatAnswer(answer=str(answer))
+            answer = validated.answer
+
+            chunks_info = []
+            for idx, d in enumerate(docs):
+                md = getattr(d, "metadata", {}) or {}
+                src = md.get("source") or md.get("file_path") or "document"
+                chunks_info.append({
+                    "index": idx + 1,
+                    "source": os.path.basename(str(src)),
+                    "page": md.get("page"),
+                    "snippet": getattr(d, "page_content", str(d))[:280],
+                })
+
+            return {
+                "answer": answer,
+                "telemetry": {
+                    "original_query": user_input,
+                    "rewritten_query": rewritten_query,
+                    "rewrite_ms": rewrite_ms,
+                    "retrieval_ms": retrieval_ms,
+                    "synthesis_ms": synthesis_ms,
+                    "total_ms": total_ms,
+                    "chunks_retrieved": len(chunks_info),
+                    "chunks": chunks_info,
+                    "approx_context_tokens": max(1, len(formatted_context) // 4),
+                    "approx_answer_tokens": max(1, len(answer) // 4),
+                },
+            }
+        except Exception as e:
+            log.error("Failed to invoke ConversationalRAG with trace", error=str(e))
+            raise DocumentPortalException("Invocation error in ConversationalRAG", sys)
+
+    def stream_with_trace(
+        self, user_input: str, chat_history: Optional[List[BaseMessage]] = None
+    ) -> Iterator[Dict[str, Any]]:
+        """Stream stage events and LLM tokens with full pipeline telemetry."""
+        try:
+            if self.retriever is None:
+                raise DocumentPortalException(
+                    "RAG chain not initialized. Call load_retriever_from_faiss() before stream_with_trace().", sys
+                )
+            chat_history = chat_history or []
+            t0 = time.perf_counter()
+
+            # Stage 1: Query Rewrite
+            yield {"event": "stage", "data": {"stage": "rewrite", "status": "running"}}
+            t_rw = time.perf_counter()
+            question_rewriter = (
+                {"input": itemgetter("input"), "chat_history": itemgetter("chat_history")}
+                | self.contextualize_prompt
+                | self.llm
+                | StrOutputParser()
+            )
+            rewritten_query = question_rewriter.invoke(
+                {"input": user_input, "chat_history": chat_history}
+            )
+            rewrite_ms = round((time.perf_counter() - t_rw) * 1000, 1)
+            yield {
+                "event": "stage",
+                "data": {
+                    "stage": "rewrite",
+                    "status": "done",
+                    "rewritten_query": rewritten_query,
+                    "duration_ms": rewrite_ms,
+                },
+            }
+
+            # Stage 2: Retrieval
+            yield {"event": "stage", "data": {"stage": "retrieve", "status": "running"}}
+            t_ret = time.perf_counter()
+            docs = self.retriever.invoke(rewritten_query)
+            retrieval_ms = round((time.perf_counter() - t_ret) * 1000, 1)
+            formatted_context = self._format_docs(docs)
+
+            chunks_info = []
+            for idx, d in enumerate(docs):
+                md = getattr(d, "metadata", {}) or {}
+                src = md.get("source") or md.get("file_path") or "document"
+                chunks_info.append({
+                    "index": idx + 1,
+                    "source": os.path.basename(str(src)),
+                    "page": md.get("page"),
+                    "snippet": getattr(d, "page_content", str(d))[:280],
+                })
+            yield {
+                "event": "stage",
+                "data": {
+                    "stage": "retrieve",
+                    "status": "done",
+                    "chunks_retrieved": len(chunks_info),
+                    "chunks": chunks_info,
+                    "duration_ms": retrieval_ms,
+                },
+            }
+
+            # Stage 3: Synthesis (streamed)
+            yield {"event": "stage", "data": {"stage": "generate", "status": "running"}}
+            t_gen = time.perf_counter()
+            qa_chain = self.qa_prompt | self.llm | StrOutputParser()
+            full_answer_parts: List[str] = []
+            for chunk in qa_chain.stream(
+                {
+                    "context": formatted_context,
+                    "input": user_input,
+                    "chat_history": chat_history,
+                }
+            ):
+                if chunk:
+                    full_answer_parts.append(chunk)
+                    yield {"event": "token", "data": {"token": chunk}}
+
+            answer = "".join(full_answer_parts) or "no answer generated."
+            synthesis_ms = round((time.perf_counter() - t_gen) * 1000, 1)
+            total_ms = round((time.perf_counter() - t0) * 1000, 1)
+
+            yield {
+                "event": "done",
+                "data": {
+                    "answer": answer,
+                    "telemetry": {
+                        "original_query": user_input,
+                        "rewritten_query": rewritten_query,
+                        "rewrite_ms": rewrite_ms,
+                        "retrieval_ms": retrieval_ms,
+                        "synthesis_ms": synthesis_ms,
+                        "total_ms": total_ms,
+                        "chunks_retrieved": len(chunks_info),
+                        "chunks": chunks_info,
+                        "approx_context_tokens": max(1, len(formatted_context) // 4),
+                        "approx_answer_tokens": max(1, len(answer) // 4),
+                    },
+                },
+            }
+        except Exception as e:
+            log.error("Failed to stream ConversationalRAG", error=str(e))
+            yield {"event": "error", "data": {"detail": str(e)}}
+
     # ---------- Internals ----------
 
-    def _load_llm(self):
+    def _load_llm(self, provider_override: Optional[str] = None):
         try:
-            llm = ModelLoader().load_llm()
+            llm = ModelLoader().load_llm(provider_override=provider_override)
             if not llm:
                 raise ValueError("LLM could not be loaded")
             log.info("LLM loaded successfully", session_id=self.session_id)

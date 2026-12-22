@@ -10,7 +10,7 @@ import pytest
 os.environ.setdefault("PYTHONPATH", str(pathlib.Path(__file__).resolve().parents[1] / "multi_doc_chat"))
 os.environ.setdefault("GROQ_API_KEY", "dummy")
 os.environ.setdefault("GOOGLE_API_KEY", "dummy")
-os.environ.setdefault("LLM_PROVIDER", "google")
+os.environ.setdefault("LLM_PROVIDER", "groq")
 
 from fastapi.testclient import TestClient
 

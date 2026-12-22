@@ -1,12 +1,47 @@
 import json
 import os
 import sys
+import hashlib
+import re
+import math
 from dotenv import load_dotenv
 
 from langchain_google_genai import GoogleGenerativeAIEmbeddings, ChatGoogleGenerativeAI
 from langchain_groq import ChatGroq
 from langchain_openai import ChatOpenAI, OpenAIEmbeddings
-from langchain_huggingface import HuggingFaceEndpointEmbeddings
+from langchain_huggingface import HuggingFaceEndpointEmbeddings, HuggingFaceEmbeddings
+
+_LOCAL_EMBEDDINGS_CACHE: dict[str, HuggingFaceEmbeddings] = {}
+
+
+class LocalHashEmbeddings:
+    """Small deterministic local embeddings with no external model or API dependency."""
+
+    dimensions = 384
+
+    def _embed(self, text: str) -> list[float]:
+        vector = [0.0] * self.dimensions
+        tokens = [token for token in re.split(r"[^a-z0-9]+", text.lower()) if token]
+        if not tokens:
+            return vector
+
+        for token in tokens:
+            digest = hashlib.blake2b(token.encode("utf-8"), digest_size=16).digest()
+            index = int.from_bytes(digest[:4], "little") % self.dimensions
+            sign = 1.0 if digest[4] & 1 else -1.0
+            vector[index] += sign
+
+        norm = math.sqrt(sum(value * value for value in vector))
+        return [value / norm for value in vector] if norm else vector
+
+    def embed_query(self, text: str) -> list[float]:
+        return self._embed(text)
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        return [self._embed(text) for text in texts]
+
+    def __call__(self, text: str) -> list[float]:
+        return self._embed(text)
 
 from multi_doc_chat.exception.custom_exception import DocumentPortalException
 from multi_doc_chat.logger import GLOBAL_LOGGER as log
@@ -60,7 +95,7 @@ class ApiKeyManager:
 class ModelLoader:
     def __init__(self):
         if os.getenv("ENV", "local").lower() != "production":
-            load_dotenv()
+            load_dotenv(override=True)
             log.info("Running in LOCAL mode: .env loaded")
         else:
             log.info("Running in PRODUCTION mode")
@@ -71,11 +106,14 @@ class ModelLoader:
 
     def load_embeddings(self):
         embedding_config = self.config.get("embedding_model", {})
-        provider = embedding_config.get("provider", "openai")
+        provider = embedding_config.get("provider", "local_hash")
         model_name = embedding_config.get("model_name")
         base_url = embedding_config.get("base_url")
 
         log.info("Loading embeddings", provider=provider, model=model_name)
+
+        if provider == "local_hash":
+            return LocalHashEmbeddings()
 
         if provider == "google":
             return GoogleGenerativeAIEmbeddings(
@@ -113,6 +151,18 @@ class ModelLoader:
                 embeddings.embed_query("test")
                 log.info("HuggingFace Inference API embeddings loaded", model=model_name)
                 return embeddings
+            except KeyError:
+                log.warning("HUGGINGFACEHUB_API_TOKEN missing; using local HuggingFaceEmbeddings", model=model_name)
+                if model_name not in _LOCAL_EMBEDDINGS_CACHE:
+                    try:
+                        # Skip Hub HEAD checks when model is already cached locally
+                        _LOCAL_EMBEDDINGS_CACHE[model_name] = HuggingFaceEmbeddings(
+                            model_name=model_name,
+                            model_kwargs={"local_files_only": True},
+                        )
+                    except Exception:
+                        _LOCAL_EMBEDDINGS_CACHE[model_name] = HuggingFaceEmbeddings(model_name=model_name)
+                return _LOCAL_EMBEDDINGS_CACHE[model_name]
             except Exception as e:
                 log.error("HuggingFace Inference API failed to load", error=str(e), model=model_name)
                 raise DocumentPortalException(f"HuggingFace Inference API failed: {e}", sys)
@@ -121,21 +171,17 @@ class ModelLoader:
             f"Unsupported embedding provider: {provider}", sys
         )
 
-    def load_llm(self):
+    def load_llm(self, provider_override: str | None = None):
         llm_block = self.config.get("llm", {})
-        provider_key = os.getenv("LLM_PROVIDER", "openai")
+        provider_key = provider_override or os.getenv("LLM_PROVIDER", "groq")
         provider_key = provider_key.strip().strip('"').strip("'").lower()
 
-        if provider_key not in llm_block:
-            if "openai" in llm_block:
-                log.warning(
-                    "LLM provider not found in config, falling back to openai",
-                    requested_provider=provider_key,
-                )
-                provider_key = "openai"
-            else:
-                log.error("LLM provider not found in config", provider=provider_key)
-                raise ValueError(f"LLM provider '{provider_key}' not found in config")
+        if provider_key != "groq":
+            log.warning("Ignoring non-Groq provider request", requested_provider=provider_key)
+            provider_key = "groq"
+
+        if "groq" not in llm_block:
+            raise ValueError("Groq is not configured")
 
         llm_config = llm_block[provider_key]
         provider = llm_config.get("provider")

@@ -81,6 +81,11 @@ class ChatIngestor:
                 raise ValueError("No valid documents loaded")
 
             chunks = self._split(docs, chunk_size=chunk_size, chunk_overlap=chunk_overlap)
+            if not chunks:
+                raise ValueError(
+                    "No extractable text found in the uploaded file(s). "
+                    "If this is a scanned/image-only PDF, please upload a text-based PDF, DOCX, or TXT file."
+                )
 
             ## FAISS manager very very important class for the docchat
             fm = FaissManager(self.faiss_dir, self.model_loader)
@@ -113,7 +118,7 @@ class ChatIngestor:
 
 
 
-SUPPORTED_EXTENSIONS = {".pdf", ".docx", ".txt"}
+SUPPORTED_EXTENSIONS = {".pdf", ".docx", ".txt", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp"}
 
 # FAISS Manager (load-or-create)
 class FaissManager:

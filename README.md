@@ -47,7 +47,7 @@ Standard enterprise document analysis workflows suffer from data silos, high man
 
 ## Key Features
 
-* **Multi-Format Ingestion**: Support for PDF, DOCX, and TXT parsing with asynchronous execution.
+* **Multi-Format Ingestion**: Support for PDF, DOCX, TXT, and common image uploads. Scanned or image-only PDF pages and image files are processed with Tesseract OCR.
 * **Maximal Marginal Relevance (MMR)**: Balance document relevance with context diversity, reducing token waste by up to 35%.
 * **Hot-Swappable LLM Registry**: Abstracted model loading allowing zero-downtime provider switching via YAML and Env configuration.
 * **Production Observability**: Full integration with LangSmith for visual LLM execution tracing and Structlog for structured JSON logging.
@@ -92,7 +92,7 @@ graph TD
 | **Core Web App** | FastAPI, Uvicorn, Jinja2, Vanilla CSS/JS | Async API server, static UI files, HTML templates. |
 | **LLM Orchestration** | LangChain (LCEL), LangChain Community | Abstracted prompt workflows, memory manager, message formatting. |
 | **Vector Index** | FAISS (CPU), `pypdf`, `docx2txt` | Local memory-mapped vector database, document text parsers. |
-| **Embedding Engine** | HuggingFace Inference API, Sentence-Transformers | Vector embeddings using `sentence-transformers/all-MiniLM-L6-v2`. |
+| **Embedding Engine** | Local deterministic hashing embeddings | Offline embeddings without a remote model download or token. |
 | **LLM Providers** | DeepSeek-Chat (OpenRouter), Gemini 2.0 Flash, Groq, GPT-4o | Seamless, configurable API integrations. |
 | **Cloud Hosting** | AWS ECS Fargate, ECR, Secrets Manager, CloudWatch | Serverless task execution, container registry, encrypted secrets. |
 | **DevOps / CI/CD** | GitHub Actions, Docker, Pytest, UV package manager | Unit testing, Docker multi-stage builds, push to ECR, Fargate deploy. |
@@ -143,6 +143,8 @@ graph TD
    python main.py
    ```
    Open `http://localhost:8000` in your browser.
+
+   For local OCR, install Tesseract OCR and ensure `tesseract` is available on `PATH`. Set `OCR_LANGUAGE` to a Tesseract language code when needed (defaults to `eng`). The Docker image installs Tesseract automatically.
 
 ### Run with Docker (Local)
 1. **Build the Image**:

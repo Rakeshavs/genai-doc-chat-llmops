@@ -11,6 +11,7 @@ langchain-google-genai==2.1.8
 langchain-openai==0.2.10
 langchain-huggingface>=0.0.6
 
+
 # LLM and API clients
 openai>=1.109.1
 langsmith==0.8.7
@@ -23,6 +24,9 @@ tiktoken
 # Document processing
 docx2txt==0.9
 pypdf==6.12.2
+pypdfium2>=4.30.0
+pillow>=13.0.0
+pytesseract>=0.3.13
 python-multipart==0.0.20
 
 # Web framework

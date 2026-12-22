@@ -27,10 +27,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# Only runtime OS libs needed (poppler for PDF, OpenBLAS for faiss)
+# Runtime OS libs for PDF parsing, OCR, and FAISS
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-       poppler-utils libopenblas0 \
+       poppler-utils tesseract-ocr libopenblas0 \
     && rm -rf /var/lib/apt/lists/*
 
 # Copy installed Python packages from builder
