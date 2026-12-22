@@ -1,11 +1,7 @@
 {
   "functions": {
     "main.py": {
-      "includeFiles": [
-        "static/**",
-        "templates/**",
-        "multi_doc_chat/config/**"
-      ],
+      "includeFiles": "{static/**,templates/**,multi_doc_chat/config/**}",
       "maxDuration": 60
     }
   }
